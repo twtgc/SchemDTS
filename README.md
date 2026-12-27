@@ -37,25 +37,35 @@
 ## 快速开始
 
 ```bash
-# 运行 CLI 健康检查（自动探测本机嘉立创 EDA 专业版与桥接服务）
+# 1. 运行 CLI 健康检查（自动探测本机嘉立创 EDA 专业版与桥接服务）
 PYTHONPATH=src python3 -m schemdts doctor
 
-# 查看当前运行中的嘉立创 EDA 会话
-PYTHONPATH=src python3 -m schemdts sessions
+# 2. 解析 .eprj3 工程并导出 Hardware IR JSON
+PYTHONPATH=src python3 -m schemdts inspect benchmarks/case1_android_sensor_board
 
-# 校验 .eprj3 源文件格式
-PYTHONPATH=src python3 -m schemdts validate --file /path/to/sheet.esch2
+# 3. 一键生成 Linux/Android .dtsi 与 Bring-up 点亮核对表
+PYTHONPATH=src python3 -m schemdts generate benchmarks/case1_android_sensor_board \
+  --out-dts benchmarks/case1_android_sensor_board/generated/rv1106-sensor-board.dtsi \
+  --out-checklist benchmarks/case1_android_sensor_board/generated/BRINGUP_CHECKLIST.md
+
+# 4. 校验 .eprj3 源文件格式
+PYTHONPATH=src python3 -m schemdts validate --file benchmarks/case1_android_sensor_board/sch/Schematic1/P1.esch2
+
+# 5. 运行全部单元测试
+PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
 ## 项目文档
 
 - [立项方案与目标验收表](docs/PROPOSAL.md)
+- [Case 1 自动生成的 Bring-up 点亮核对表样例](benchmarks/case1_android_sensor_board/generated/BRINGUP_CHECKLIST.md)
+- [Case 1 自动生成的 Linux/Android 设备树样例](benchmarks/case1_android_sensor_board/generated/rv1106-sensor-board.dtsi)
 
 ## 开发路线图
 
 - [x] **M1（Week 1）**：立项设计、`lceda-pro` CLI 跨平台封装层、端到端通信与格式校验冒烟测试
-- [ ] **M2（Week 2）**：`.eprj3` 记录流解析器 + 统一硬件图模型（Hardware IR）+ `.dtsi` 解析/生成器
-- [ ] **M3（Week 3）**：嵌入式驱动级防炸板规则引擎（6+ 类核心规则）+ 原理图↔`.dtsi` 双向 Pin Drift 检测
+- [x] **M2（Week 2）**：真实 `.eprj3` 基准工程 Case 1、V3 记录流解析器、Hardware IR 硬件图模型、`.dtsi` 与 Bring-up 清单生成器
+- [ ] **M3（Week 3）**：嵌入式驱动级防炸板规则引擎（6+ 类核心规则）+ 原理图↔`.dtsi` 双向 Pin Drift 检测与 Patch 生成
 - [ ] **M4（Week 4）**：`lceda-pro` CLI Source API 自动修图执行器 + LLM Agent 芯片识别与软硬联动改版
 - [ ] **M5（Week 5）**：构建 4+ 个真实嵌入式 `.eprj3` 基准测试工程与量化评测集
 - [ ] **M6（Week 6）**：端到端演示视频、验收报告与提交发布
