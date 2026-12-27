@@ -1,0 +1,61 @@
+# SchemDTS — 嘉立创 EDA 原理图 ↔ Linux/Android 设备树（DTS）软硬协同 Agent
+
+> **#嘉立创EDA AI生态热身赛** ｜ AI Agent 赛道参赛作品
+
+**SchemDTS** 是一款面向嵌入式与安卓/Linux 驱动开发的软硬协同 AI Agent 与工程工具链。
+它以 **嘉立创 EDA 专业版 CLI（`lceda-pro`）** 与 **`.eprj3` 文件夹型文本工程** 为底座，打通「**硬件原理图 ↔ Linux/Android 设备树（`.dtsi`）与 Bring-up 核查 ↔ CLI 回写自动修图**」全链路闭环。
+
+## 解决什么核心痛点？
+
+在嵌入式与手机驱动开发中，最耗时间、最容易导致“板子点不亮/烧 IO”的问题集中在软硬件交界处：
+
+1. **Bring-up 抄图低效易错**：新板子回板后，驱动工程师需人工翻阅原理图整理 I2C/SPI/UART/GPIO 拓扑、电源树（Regulator）与 `pinctrl`，手写 `.dtsi`。
+2. **改版引发 Pin Drift（引脚漂移）**：硬件改版更换了 GPIO、总线或供电轨，软件 `.dtsi` 漏改导致设备无法探测或时序错乱。
+3. **传统 ERC 查不出“驱动级硬伤”**：例如 I2C 缺上拉或上拉接错电源域、同总线 I2C 从设备地址冲突、1.8V/3.3V 跨电压域直连、UART TX/RX 未交叉、Reset/INT 缺上下拉等。
+
+## 核心架构（确定性引擎 + LLM Agent 双轮驱动）
+
+```text
+嘉立创 EDA 专业版 (.eprj3 / lceda-pro CLI)
+        │  ① 读取网表 / 解析 .eprj3 记录流
+        ▼
+  [ Hardware IR ]  主控 / 外设 / 总线(I2C/SPI/UART) / 电源树 / 电压域图模型
+        │
+        ├──▶ ② 正向生成：Linux/Android .dtsi + Bring-up 点亮核对表
+        ├──▶ ③ 驱动级审查 (ERC++)：规则引擎 + LLM 芯片语义/Datasheet 校验
+        ├──▶ ④ 软硬比对 (Pin Drift)：原理图 vs 已有 .dtsi 差异报告 & Patch
+        └──▶ ⑤ 回写闭环：lceda-pro CLI Source API 自动修图 + format validate 复检
+```
+
+## 环境要求
+
+- **嘉立创 EDA 专业版桌面客户端** `v4.1.70+`（推荐 `v4.1.140+`），支持国内版 `LCEDA-Pro` 与国际版 `EasyEDA-Pro`
+- **Python 3.9+**（核心引擎与 CLI 采用零第三方强依赖设计，开箱即用）
+- 可选：`dtc`（Device Tree Compiler，用于对生成的 `.dtsi` 进行真机编译级语法验证）
+- 可选：任意 OpenAI 兼容 API Key（用于启用 LLM 芯片语义解析与自然语言改版；无 Key 时确定性引擎仍可完整运行）
+
+## 快速开始
+
+```bash
+# 运行 CLI 健康检查（自动探测本机嘉立创 EDA 专业版与桥接服务）
+PYTHONPATH=src python3 -m schemdts doctor
+
+# 查看当前运行中的嘉立创 EDA 会话
+PYTHONPATH=src python3 -m schemdts sessions
+
+# 校验 .eprj3 源文件格式
+PYTHONPATH=src python3 -m schemdts validate --file /path/to/sheet.esch2
+```
+
+## 项目文档
+
+- [立项方案与目标验收表](docs/PROPOSAL.md)
+
+## 开发路线图
+
+- [x] **M1（Week 1）**：立项设计、`lceda-pro` CLI 跨平台封装层、端到端通信与格式校验冒烟测试
+- [ ] **M2（Week 2）**：`.eprj3` 记录流解析器 + 统一硬件图模型（Hardware IR）+ `.dtsi` 解析/生成器
+- [ ] **M3（Week 3）**：嵌入式驱动级防炸板规则引擎（6+ 类核心规则）+ 原理图↔`.dtsi` 双向 Pin Drift 检测
+- [ ] **M4（Week 4）**：`lceda-pro` CLI Source API 自动修图执行器 + LLM Agent 芯片识别与软硬联动改版
+- [ ] **M5（Week 5）**：构建 4+ 个真实嵌入式 `.eprj3` 基准测试工程与量化评测集
+- [ ] **M6（Week 6）**：端到端演示视频、验收报告与提交发布
