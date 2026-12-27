@@ -1,0 +1,58 @@
+{
+  "name": "case3_rev2_pin_drift",
+  "owner_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "creator_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "created_at": "2026-12-27 15:30:00",
+  "updated_at": "2026-12-27 15:30:00",
+  "modifier_uuid": "0819f05c4eef4c71ace90d822a990e87",
+  "content": "SchemDTS Case 1 Benchmark: RV1106 Android/Linux Sensor Board",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "4469bf92154447ac": {
+        "uuid": "4469bf92154447ac",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "3fcf9af94bae4d17": {
+        "uuid": "3fcf9af94bae4d17",
+        "name": "Schematic1",
+        "board": "4469bf92154447ac",
+        "source": "",
+        "version": "1798357477271",
+        "updateTime": 1798357477271
+      }
+    },
+    "sheets": {
+      "273837c299cb4c63": {
+        "uuid": "273837c299cb4c63",
+        "title": "P1",
+        "schematic_uuid": "3fcf9af94bae4d17",
+        "zIndex": 1,
+        "source": "",
+        "version": "1798357477271",
+        "updateTime": 1798357477271
+      }
+    },
+    "pcbs": {},
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "0819f05c4eef4c71ace90d822a990e87"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  }
+}

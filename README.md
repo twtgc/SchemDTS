@@ -48,24 +48,35 @@ PYTHONPATH=src python3 -m schemdts generate benchmarks/case1_android_sensor_boar
   --out-dts benchmarks/case1_android_sensor_board/generated/rv1106-sensor-board.dtsi \
   --out-checklist benchmarks/case1_android_sensor_board/generated/BRINGUP_CHECKLIST.md
 
-# 4. 校验 .eprj3 源文件格式
+# 4. 运行驱动级「防炸板」审查（ERC++）
+PYTHONPATH=src python3 -m schemdts review benchmarks/case2_buggy_bringup_board \
+  --out benchmarks/case2_buggy_bringup_board/generated/REVIEW_REPORT.md
+
+# 5. 比对改版原理图 vs 现有 .dtsi，检测 Pin Drift 并生成 unified diff Patch
+PYTHONPATH=src python3 -m schemdts diff benchmarks/case3_rev2_pin_drift \
+  --dts benchmarks/case1_android_sensor_board/generated/rv1106-sensor-board.dtsi \
+  --out-report benchmarks/case3_rev2_pin_drift/generated/PIN_DRIFT_REPORT.md \
+  --out-patch benchmarks/case3_rev2_pin_drift/generated/rev1_to_rev2.patch
+
+# 6. 校验 .eprj3 源文件格式
 PYTHONPATH=src python3 -m schemdts validate --file benchmarks/case1_android_sensor_board/sch/Schematic1/P1.esch2
 
-# 5. 运行全部单元测试
+# 7. 运行全部单元测试（含 3 个基准工程回归评测）
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-## 项目文档
+## 项目文档与样例产物
 
 - [立项方案与目标验收表](docs/PROPOSAL.md)
-- [Case 1 自动生成的 Bring-up 点亮核对表样例](benchmarks/case1_android_sensor_board/generated/BRINGUP_CHECKLIST.md)
-- [Case 1 自动生成的 Linux/Android 设备树样例](benchmarks/case1_android_sensor_board/generated/rv1106-sensor-board.dtsi)
+- **Case 1（健康板）**：[生成的 `.dtsi`](benchmarks/case1_android_sensor_board/generated/rv1106-sensor-board.dtsi) ｜ [Bring-up 点亮核对表](benchmarks/case1_android_sensor_board/generated/BRINGUP_CHECKLIST.md)
+- **Case 2（缺陷注入基准板）**：[驱动级「防炸板」审查报告（6/6 检出）](benchmarks/case2_buggy_bringup_board/generated/REVIEW_REPORT.md)
+- **Case 3（Rev2 硬件改版）**：[Pin Drift 影响报告](benchmarks/case3_rev2_pin_drift/generated/PIN_DRIFT_REPORT.md) ｜ [`.dtsi` 补丁文件](benchmarks/case3_rev2_pin_drift/generated/rev1_to_rev2.patch)
 
 ## 开发路线图
 
 - [x] **M1（Week 1）**：立项设计、`lceda-pro` CLI 跨平台封装层、端到端通信与格式校验冒烟测试
 - [x] **M2（Week 2）**：真实 `.eprj3` 基准工程 Case 1、V3 记录流解析器、Hardware IR 硬件图模型、`.dtsi` 与 Bring-up 清单生成器
-- [ ] **M3（Week 3）**：嵌入式驱动级防炸板规则引擎（6+ 类核心规则）+ 原理图↔`.dtsi` 双向 Pin Drift 检测与 Patch 生成
+- [x] **M3（Week 3）**：嵌入式驱动级防炸板规则引擎（`reviewer.py`）+ 原理图↔`.dtsi` 双向 Pin Drift 检测与 Patch 生成（`drift_checker.py`）+ Case 2 / Case 3 基准工程
 - [ ] **M4（Week 4）**：`lceda-pro` CLI Source API 自动修图执行器 + LLM Agent 芯片识别与软硬联动改版
-- [ ] **M5（Week 5）**：构建 4+ 个真实嵌入式 `.eprj3` 基准测试工程与量化评测集
+- [ ] **M5（Week 5）**：扩展至 4+ 个基准工程（含 ESP32/STM32 泛化验证）与自动化 Benchmark 评测表
 - [ ] **M6（Week 6）**：端到端演示视频、验收报告与提交发布
