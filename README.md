@@ -58,10 +58,20 @@ PYTHONPATH=src python3 -m schemdts diff benchmarks/case3_rev2_pin_drift \
   --out-report benchmarks/case3_rev2_pin_drift/generated/PIN_DRIFT_REPORT.md \
   --out-patch benchmarks/case3_rev2_pin_drift/generated/rev1_to_rev2.patch
 
-# 6. 校验 .eprj3 源文件格式
-PYTHONPATH=src python3 -m schemdts validate --file benchmarks/case1_android_sensor_board/sch/Schematic1/P1.esch2
+# 6. 一键自动修图闭环（CLI 回写补上拉 / 交叉 UART / 落图批注 + format validate + 二次复检）
+PYTHONPATH=src python3 -m schemdts repair benchmarks/case2_buggy_bringup_board \
+  --out-project benchmarks/case2_buggy_bringup_board_repaired \
+  --out-report benchmarks/case2_buggy_bringup_board/generated/REPAIR_VERIFICATION.md
 
-# 7. 运行全部单元测试（含 3 个基准工程回归评测）
+# 7. 运行软硬协同 AI Agent（支持 OpenAI/DeepSeek/Qwen 等兼容 API，无 Key 时自动降级确定性流水线）
+PYTHONPATH=src python3 -m schemdts agent benchmarks/case3_rev2_pin_drift \
+  --dts benchmarks/case1_android_sensor_board/generated/rv1106-sensor-board.dtsi \
+  --goal "审查工程、对比改版漂移并生成最新设备树"
+
+# 8. 校验 .eprj3 源文件格式
+PYTHONPATH=src python3 -m schemdts validate --file benchmarks/case2_buggy_bringup_board_repaired/sch/Schematic1/P1.esch2
+
+# 9. 运行全部单元测试（含全部基准工程回归评测）
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
@@ -69,7 +79,7 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 
 - [立项方案与目标验收表](docs/PROPOSAL.md)
 - **Case 1（健康板）**：[生成的 `.dtsi`](benchmarks/case1_android_sensor_board/generated/rv1106-sensor-board.dtsi) ｜ [Bring-up 点亮核对表](benchmarks/case1_android_sensor_board/generated/BRINGUP_CHECKLIST.md)
-- **Case 2（缺陷注入基准板）**：[驱动级「防炸板」审查报告（6/6 检出）](benchmarks/case2_buggy_bringup_board/generated/REVIEW_REPORT.md)
+- **Case 2（缺陷注入基准板）**：[审查报告（6/6 检出）](benchmarks/case2_buggy_bringup_board/generated/REVIEW_REPORT.md) ｜ [CLI 自动修图闭环验证报告](benchmarks/case2_buggy_bringup_board/generated/REPAIR_VERIFICATION.md)
 - **Case 3（Rev2 硬件改版）**：[Pin Drift 影响报告](benchmarks/case3_rev2_pin_drift/generated/PIN_DRIFT_REPORT.md) ｜ [`.dtsi` 补丁文件](benchmarks/case3_rev2_pin_drift/generated/rev1_to_rev2.patch)
 
 ## 开发路线图
@@ -77,6 +87,6 @@ PYTHONPATH=src python3 -m unittest discover -s tests -v
 - [x] **M1（Week 1）**：立项设计、`lceda-pro` CLI 跨平台封装层、端到端通信与格式校验冒烟测试
 - [x] **M2（Week 2）**：真实 `.eprj3` 基准工程 Case 1、V3 记录流解析器、Hardware IR 硬件图模型、`.dtsi` 与 Bring-up 清单生成器
 - [x] **M3（Week 3）**：嵌入式驱动级防炸板规则引擎（`reviewer.py`）+ 原理图↔`.dtsi` 双向 Pin Drift 检测与 Patch 生成（`drift_checker.py`）+ Case 2 / Case 3 基准工程
-- [ ] **M4（Week 4）**：`lceda-pro` CLI Source API 自动修图执行器 + LLM Agent 芯片识别与软硬联动改版
-- [ ] **M5（Week 5）**：扩展至 4+ 个基准工程（含 ESP32/STM32 泛化验证）与自动化 Benchmark 评测表
-- [ ] **M6（Week 6）**：端到端演示视频、验收报告与提交发布
+- [x] **M4（Week 4）**：`lceda-pro` CLI Source API 自动修图执行器（`repairer.py`）+ OpenAI 兼容 Tool-Calling Agent（`agent.py`）+ 修复闭环实机验证
+- [ ] **M5（Week 5）**：扩展至 4+ 个基准工程（Case 4 ESP32/STM32 泛化验证 + 自动化 Benchmark 汇总评测表）
+- [ ] **M6（Week 6）**：端到端演示视频、最终验收报告与提交发布

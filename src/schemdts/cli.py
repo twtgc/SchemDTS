@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import __version__
+from .agent import SchemDtsAgent
 from .drift_checker import compare_schematic_vs_dtsi, format_drift_markdown
 from .dts_generator import generate_bringup_checklist, generate_dtsi, validate_dtsi_syntax
 from .eda_client import EdaClient, EdaClientError
 from .eprj3_parser import parse_eprj3_project
 from .ir import build_hardware_ir
+from .repairer import format_repair_markdown, repair_eprj3_project
 from .reviewer import format_review_markdown, review_hardware
 
 
@@ -58,6 +60,20 @@ def _build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format.")
     p_diff.add_argument("--out-report", default=None, help="Write Pin Drift report to file.")
     p_diff.add_argument("--out-patch", default=None, help="Write unified diff .patch file.")
+
+    p_rep = sub.add_parser("repair", help="Auto-repair an eprj3 schematic via LCEDA CLI Source APIs and validate.")
+    p_rep.add_argument("project", help="Source .eprj3 project directory or manifest file.")
+    p_rep.add_argument("--out-project", default=None, help="Cloned output .eprj3 directory (non-destructive).")
+    p_rep.add_argument("--in-place", action="store_true", help="Modify the source project in place.")
+    p_rep.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format.")
+    p_rep.add_argument("--out-report", default=None, help="Write before/after repair report to file.")
+
+    p_agent = sub.add_parser("agent", help="Run the AI co-design Agent (LLM tool-calling with deterministic fallback).")
+    p_agent.add_argument("project", help="Target .eprj3 project directory or manifest file.")
+    p_agent.add_argument("--goal", required=True, help="Natural language goal (e.g. '审查并自动修复工程后生成 dtsi').")
+    p_agent.add_argument("--dts", default=None, help="Optional baseline .dtsi for Pin Drift comparison.")
+    p_agent.add_argument("--out-project", default=None, help="Optional output directory for auto-repaired project.")
+    p_agent.add_argument("--out-report", default=None, help="Optional path to save final Agent Markdown report.")
 
     return parser
 
@@ -140,6 +156,44 @@ def main(argv: Optional[List[str]] = None) -> int:
                 patch_path.write_text(report.unified_patch, encoding="utf-8")
             return 0
 
+        if ns.command == "repair":
+            client = EdaClient(binary_path=ns.eda_bin)
+            summary = repair_eprj3_project(
+                ns.project,
+                output_project_dir=ns.out_project,
+                in_place=ns.in_place,
+                client=client,
+            )
+            rendered = (
+                json.dumps(dataclasses.asdict(summary), ensure_ascii=False, indent=2)
+                if ns.format == "json"
+                else format_repair_markdown(summary)
+            )
+            if ns.out_report:
+                out_path = Path(ns.out_report)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(rendered, encoding="utf-8")
+            else:
+                print(rendered)
+            return 0 if summary.format_validate_ok else 1
+
+        if ns.command == "agent":
+            client = EdaClient(binary_path=ns.eda_bin) if ns.eda_bin else None
+            agent = SchemDtsAgent(eda_client=client)
+            result = agent.run(
+                ns.goal,
+                project_path=ns.project,
+                baseline_dts=ns.dts,
+                output_project_dir=ns.out_project,
+            )
+            if ns.out_report:
+                out_path = Path(ns.out_report)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(result.final_answer, encoding="utf-8")
+            else:
+                print(result.final_answer)
+            return 0
+
         client = EdaClient(binary_path=ns.eda_bin)
         if ns.command == "doctor":
             banner = client.version_banner()
@@ -173,10 +227,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             return 0 if result.ok else 1
 
-    except (EdaClientError, FileNotFoundError) as exc:
+    except (EdaClientError, FileNotFoundError, RuntimeError) as exc:
         print(
             json.dumps(
-                {"ok": False, "error": str(exc), "code": getattr(exc, "code", "IO_ERROR")},
+                {"ok": False, "error": str(exc), "code": getattr(exc, "code", "RUNTIME_ERROR")},
                 ensure_ascii=False,
                 indent=2,
             ),
