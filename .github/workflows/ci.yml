@@ -1,0 +1,37 @@
+name: SchemDTS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-benchmark:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.11"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run unit & regression test suite
+        run: PYTHONPATH=src python3 -m unittest discover -s tests -v
+
+      - name: Run unified 4+1 eprj3 benchmark suite
+        run: python3 scripts/run_benchmark.py --out /tmp/BENCHMARK_RESULTS.md
+
+      - name: Verify CLI help & offline generate/review/diff commands
+        run: |
+          PYTHONPATH=src python3 -m schemdts --version
+          PYTHONPATH=src python3 -m schemdts generate benchmarks/case1_android_sensor_board --out-dts /tmp/case1.dtsi --out-checklist /tmp/case1.md
+          PYTHONPATH=src python3 -m schemdts review benchmarks/case2_buggy_bringup_board --format json > /tmp/case2.json
+          PYTHONPATH=src python3 -m schemdts diff benchmarks/case3_rev2_pin_drift --dts /tmp/case1.dtsi --out-patch /tmp/case3.patch
+          PYTHONPATH=src python3 -m schemdts generate benchmarks/case4_esp32s3_control_board --out-header /tmp/board_pinmap.h
