@@ -95,6 +95,7 @@ class SpiBus:
     mosi_net: Optional[str] = None
     miso_net: Optional[str] = None
     cs_nets: List[str] = field(default_factory=list)
+    host_pins: Dict[str, str] = field(default_factory=dict)  # signal -> "pinNum (pinName)"
     devices: List[SpiDeviceNode] = field(default_factory=list)
 
 
@@ -274,8 +275,8 @@ def _decode_generic_gpio(pin_name: str) -> Tuple[Optional[str], Optional[int], O
         bank = ord(m_stm.group(1)) - ord("A")
         idx = int(m_stm.group(2))
         return (f"P{m_stm.group(1)}{idx}", bank, idx, str(idx))
-    # ESP32 / generic GPIO<N>
-    m_gen = re.search(r"\bGPIO(\d{1,2})\b", pin_name.upper())
+    # ESP32 / generic GPIO<N> or IO<N>
+    m_gen = re.search(r"\b(?:GPIO|IO)(\d{1,2})\b", pin_name.upper())
     if m_gen:
         idx = int(m_gen.group(1))
         return (f"GPIO{idx}", 0, idx, str(idx))
@@ -289,7 +290,7 @@ def _identify_host(project: ParsedProject) -> Optional[HostController]:
         if not comp.designator.upper().startswith("U"):
             continue
         score = len(comp.pins)
-        if any("GPIO" in p.pin_name.upper() for p in comp.pins):
+        if any(re.search(r"\b(?:GPIO|IO)\d+", p.pin_name.upper()) for p in comp.pins):
             score += 500
         if score > best_score:
             best_score = score
@@ -640,6 +641,19 @@ def _extract_spi_buses(
             continue
 
         clk_comps = {r.component_id for r in project.nets[clk_net].pins}
+        host_pins: Dict[str, str] = {}
+        if host:
+            for sig_key, net_candidate in (
+                ("clk", clk_net),
+                ("mosi", mosi_net),
+                ("miso", miso_net),
+                ("cs0", cs_nets[0] if cs_nets else None),
+            ):
+                if net_candidate and net_candidate in project.nets:
+                    for ref in project.nets[net_candidate].pins:
+                        if ref.designator == host.designator:
+                            host_pins[sig_key] = f"{ref.pin_number} ({ref.pin_name})"
+                            break
         devices: List[SpiDeviceNode] = []
         for cid in sorted(clk_comps):
             comp = project.components.get(cid)
@@ -681,6 +695,7 @@ def _extract_spi_buses(
                 mosi_net=mosi_net,
                 miso_net=miso_net,
                 cs_nets=cs_nets,
+                host_pins=host_pins,
                 devices=devices,
             )
         )

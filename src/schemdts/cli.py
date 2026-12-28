@@ -12,10 +12,16 @@ from typing import List, Optional
 from . import __version__
 from .agent import SchemDtsAgent
 from .drift_checker import compare_schematic_vs_dtsi, format_drift_markdown
-from .dts_generator import generate_bringup_checklist, generate_dtsi, validate_dtsi_syntax
+from .dts_generator import (
+    generate_bringup_checklist,
+    generate_dtsi,
+    generate_pinmap_header,
+    validate_dtsi_syntax,
+)
 from .eda_client import EdaClient, EdaClientError
 from .eprj3_parser import parse_eprj3_project
 from .ir import build_hardware_ir
+from .mcp_server import serve_stdio
 from .repairer import format_repair_markdown, repair_eprj3_project
 from .reviewer import format_review_markdown, review_hardware
 
@@ -44,9 +50,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_inspect = sub.add_parser("inspect", help="Parse an eprj3 project and dump Hardware IR JSON.")
     p_inspect.add_argument("project", help="Path to .eprj3 project directory or .eprj3 manifest file.")
 
-    p_gen = sub.add_parser("generate", help="Generate Linux/Android .dtsi and Bring-up checklist from an eprj3 project.")
+    p_gen = sub.add_parser("generate", help="Generate Linux/Android .dtsi, C pinmap.h, and Bring-up checklist from an eprj3 project.")
     p_gen.add_argument("project", help="Path to .eprj3 project directory or .eprj3 manifest file.")
     p_gen.add_argument("--out-dts", default=None, help="Output path for generated .dtsi file (prints to stdout if omitted).")
+    p_gen.add_argument("--out-header", default=None, help="Output path for C board_pinmap.h header (for MCU/RTOS firmware).")
     p_gen.add_argument("--out-checklist", default=None, help="Output path for Markdown Bring-up checklist.")
 
     p_rev = sub.add_parser("review", help="Run driver-grade hardware review (ERC++) on an eprj3 project.")
@@ -74,6 +81,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_agent.add_argument("--dts", default=None, help="Optional baseline .dtsi for Pin Drift comparison.")
     p_agent.add_argument("--out-project", default=None, help="Optional output directory for auto-repaired project.")
     p_agent.add_argument("--out-report", default=None, help="Optional path to save final Agent Markdown report.")
+
+    sub.add_parser("mcp", help="Start zero-dependency stdio MCP Server exposing SchemDTS tools.")
 
     return parser
 
@@ -107,6 +116,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 out_dts.write_text(dts_text, encoding="utf-8")
             else:
                 print(dts_text)
+
+            if ns.out_header:
+                header_text = generate_pinmap_header(ir)
+                out_h = Path(ns.out_header)
+                out_h.parent.mkdir(parents=True, exist_ok=True)
+                out_h.write_text(header_text, encoding="utf-8")
 
             if ns.out_checklist:
                 checklist = generate_bringup_checklist(ir)
@@ -193,6 +208,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             else:
                 print(result.final_answer)
             return 0
+
+        if ns.command == "mcp":
+            client = EdaClient(binary_path=ns.eda_bin) if ns.eda_bin else None
+            return serve_stdio(eda_client=client)
 
         client = EdaClient(binary_path=ns.eda_bin)
         if ns.command == "doctor":
