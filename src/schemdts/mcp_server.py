@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, IO, List, Optional
 
 from . import __version__
+from .bringup_script import generate_adb_bringup_script
 from .drift_checker import compare_schematic_vs_dtsi, format_drift_markdown
 from .dts_generator import (
     generate_bringup_checklist,
@@ -121,6 +122,7 @@ def _call_tool(
             "syntax_errors": errs,
             "dtsi": dts,
             "checklist": generate_bringup_checklist(ir),
+            "adb_bringup_script": generate_adb_bringup_script(ir),
         }
         if arguments.get("include_header", True):
             result["pinmap_header"] = generate_pinmap_header(ir)

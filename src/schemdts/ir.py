@@ -1,9 +1,11 @@
 """Hardware Intermediate Representation (Hardware IR) for embedded/Linux bring-up.
 
 Transforms raw schematic components and nets into driver-meaningful concepts:
-- Power rails & voltage regulators (power tree)
-- Host SoC / MCU & Pinmux/GPIO decoding (e.g. Rockchip GPIO0_A5)
-- I2C / SPI / UART bus topologies, pull-up resistors, and inferred I2C addresses
+- Series passive pass-through (0R / <=100R damping resistors, ferrite beads, fuses)
+- Pin-semantic bus discovery (works even when nets have arbitrary custom names)
+- Power rails, cascading regulators (with dropout voltage), and decoupling caps
+- Host SoC / MCU Pinmux & GPIO decoding (including M0/M1/M2 mux-group tracking)
+- I2C / SPI / UART / USB topologies, pull-up resistors, and inferred I2C addresses
 - Peripheral interrupt / reset / enable GPIO bindings
 """
 
@@ -13,6 +15,14 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from .chip_db import (
+    KNOWN_ESD_KEYWORDS,
+    KNOWN_I2C_CHIPS,
+    KNOWN_LEVEL_SHIFTERS,
+    KNOWN_REGULATORS,
+    KNOWN_SPI_CHIPS,
+    lookup_regulator_spec,
+)
 from .eprj3_parser import ComponentInstance, NetPinRef, ParsedProject
 
 
@@ -38,6 +48,9 @@ class PowerRail:
     regulator_designator: Optional[str] = None
     regulator_device: Optional[str] = None
     source_rail: Optional[str] = None
+    source_voltage_mv: Optional[int] = None
+    dropout_mv: Optional[int] = None
+    decoupling_caps: List[str] = field(default_factory=list)
     consumers: List[str] = field(default_factory=list)
 
 
@@ -70,9 +83,13 @@ class I2cBus:
     sda_net: str
     host_scl_pin: Optional[str] = None
     host_sda_pin: Optional[str] = None
+    host_scl_mux: Optional[str] = None  # e.g. "I2C1_SCL_M0"
+    host_sda_mux: Optional[str] = None  # e.g. "I2C1_SDA_M0"
     scl_pullups: List[PullupInfo] = field(default_factory=list)
     sda_pullups: List[PullupInfo] = field(default_factory=list)
     bus_voltage_mv: Optional[int] = None
+    series_passives: List[str] = field(default_factory=list)
+    has_level_shifter: bool = False
     devices: List[I2cDeviceNode] = field(default_factory=list)
 
 
@@ -110,6 +127,15 @@ class UartBus:
 
 
 @dataclass
+class UsbInterface:
+    name: str
+    dp_net: str
+    dm_net: str
+    has_esd_protection: bool = False
+    esd_components: List[str] = field(default_factory=list)
+
+
+@dataclass
 class HostController:
     designator: str
     device_title: str
@@ -127,87 +153,10 @@ class HardwareIR:
     i2c_buses: List[I2cBus] = field(default_factory=list)
     spi_buses: List[SpiBus] = field(default_factory=list)
     uart_buses: List[UartBus] = field(default_factory=list)
+    usb_interfaces: List[UsbInterface] = field(default_factory=list)
+    series_bridges: List[str] = field(default_factory=list)
     component_count: int = 0
     net_count: int = 0
-
-
-# Known embedded/Android peripheral knowledge table (deterministic baseline;
-# extended at runtime by LLM semantic recognizer for unknown chips).
-KNOWN_I2C_CHIPS: Dict[str, Dict[str, Any]] = {
-    "GT911": {
-        "compatible": "goodix,gt911",
-        "node_prefix": "touchscreen",
-        "default_addr": "0x5d",
-        "alt_addr": "0x14",
-        "io_v_min_mv": 1800,
-        "io_v_max_mv": 3300,
-    },
-    "ICM-42688": {
-        "compatible": "invensense,icm42688p",
-        "node_prefix": "imu",
-        "addr_pin_keywords": ("AD0", "SDO"),
-        "addr_low": "0x68",
-        "addr_high": "0x69",
-        "io_v_min_mv": 1710,
-        "io_v_max_mv": 3600,
-    },
-    "MPU6050": {
-        "compatible": "invensense,mpu6050",
-        "node_prefix": "imu",
-        "addr_pin_keywords": ("AD0",),
-        "addr_low": "0x68",
-        "addr_high": "0x69",
-        "io_v_min_mv": 1800,
-        "io_v_max_mv": 3460,
-    },
-    "BH1750": {
-        "compatible": "rohm,bh1750",
-        "node_prefix": "light-sensor",
-        "addr_pin_keywords": ("ADDR",),
-        "addr_low": "0x23",
-        "addr_high": "0x5c",
-        "io_v_min_mv": 2400,
-        "io_v_max_mv": 3600,
-    },
-    "STK3311": {
-        "compatible": "sensortek,stk3311",
-        "node_prefix": "light-sensor",
-        "default_addr": "0x48",
-        "io_v_min_mv": 1700,
-        "io_v_max_mv": 3600,
-    },
-    "AT24C": {
-        "compatible": "atmel,24c02",
-        "node_prefix": "eeprom",
-        "default_addr": "0x50",
-        "io_v_min_mv": 1700,
-        "io_v_max_mv": 5500,
-    },
-}
-
-KNOWN_SPI_CHIPS: Dict[str, Dict[str, Any]] = {
-    "W25Q64": {
-        "compatible": "winbond,w25q64",
-        "fallback_compatible": "jedec,spi-nor",
-        "node_prefix": "flash",
-        "max_freq_hz": 50000000,
-    },
-    "W25Q128": {
-        "compatible": "winbond,w25q128",
-        "fallback_compatible": "jedec,spi-nor",
-        "node_prefix": "flash",
-        "max_freq_hz": 50000000,
-    },
-}
-
-KNOWN_REGULATORS: Dict[str, int] = {
-    "AMS1117-3.3": 3300,
-    "AMS1117-1.8": 1800,
-    "ME6211C18": 1800,
-    "ME6211C33": 3300,
-    "RT9193-18": 1800,
-    "RT9193-33": 3300,
-}
 
 
 def infer_voltage_mv(net_name: str) -> Optional[int]:
@@ -245,6 +194,130 @@ def _is_resistor(comp: ComponentInstance) -> bool:
     return comp.designator.upper().startswith("R") and not comp.designator.upper().startswith("RN")
 
 
+def _is_capacitor(comp: ComponentInstance) -> bool:
+    return comp.designator.upper().startswith("C") and not comp.designator.upper().startswith("CN")
+
+
+def _is_ferrite_or_fuse(comp: ComponentInstance) -> bool:
+    des = comp.designator.upper()
+    if des.startswith(("FB", "F")):
+        return True
+    if des.startswith("L") and any(k in f"{comp.device_title} {comp.value}".upper() for k in ("BEAD", "BLM", "FB", "MH")):
+        return True
+    return False
+
+
+def _parse_ohms(text: str) -> Optional[float]:
+    """Parse resistor value in Ohms from strings like '0R', '22Ω', '4.7k', '0402WGF0000TCE', '0402WGF220JTCE'."""
+    u = text.upper().replace("Ω", "R").replace("OHM", "R")
+    if re.search(r"(?:^|[^0-9])0(?:\.0+)?R(?:\b|[^0-9])", u):
+        return 0.0
+    # Uniroyal / LCSC 0402 resistor code: e.g. 0402WGF220JTCE (22*10^0=22R), 0402WGF4701TCE (470*10^1=4700R), 0402WGF0000TCE (0R)
+    m_code4 = re.search(r"(?:0201|0402|0603|0805|1206)[A-Z]{2,4}(\d{4})", u)
+    if m_code4:
+        digits = m_code4.group(1)
+        if digits == "0000":
+            return 0.0
+        mantissa = int(digits[:3])
+        exp = int(digits[3])
+        return float(mantissa * (10 ** exp))
+    m_code3 = re.search(r"(?:0201|0402|0603|0805|1206)[A-Z]{2,4}(\d{3})[A-Z]", u)
+    if m_code3:
+        digits = m_code3.group(1)
+        if digits == "000":
+            return 0.0
+        mantissa = int(digits[:2])
+        exp = int(digits[2])
+        return float(mantissa * (10 ** exp))
+    m_k = re.search(r"(\d+(?:\.\d+)?)\s*K", u)
+    if m_k:
+        return float(m_k.group(1)) * 1000.0
+    m_m = re.search(r"(\d+(?:\.\d+)?)\s*M(?!HZ)", u)
+    if m_m:
+        return float(m_m.group(1)) * 1_000_000.0
+    m_r = re.search(r"(\d+)R(\d+)", u)
+    if m_r:
+        return float(f"{m_r.group(1)}.{m_r.group(2)}")
+    m_plain = re.search(r"(?:^|[^0-9])(\d+(?:\.\d+)?)\s*R\b", u)
+    if m_plain:
+        return float(m_plain.group(1))
+    return None
+
+
+def _is_series_passthrough(comp: ComponentInstance, net_a: str, net_b: str) -> bool:
+    """Return True if a 2-pin passive component acts as a series jumper/damping/bead bridge."""
+    if not net_a or not net_b or net_a == net_b:
+        return False
+    if is_ground_net(net_a) or is_ground_net(net_b):
+        return False
+    # Pull-up resistor (power rail <-> signal net) is NOT a series pass-through
+    if is_power_net(net_a) != is_power_net(net_b):
+        return False
+    if _is_ferrite_or_fuse(comp):
+        return True
+    if _is_resistor(comp):
+        ohms = _parse_ohms(f"{comp.value} {comp.device_title} {comp.attributes.get('Resistance', '')}")
+        if ohms is not None and ohms <= 100.0:
+            return True
+    return False
+
+
+class _LogicalNetGraph:
+    """Merges nets linked through series 0R/damping resistors, ferrite beads, or fuses."""
+
+    def __init__(self, project: ParsedProject) -> None:
+        self.project = project
+        self.adj: Dict[str, List[Tuple[str, str]]] = {}  # net -> [(neighbor_net, via_label)]
+        self.bridges: List[str] = []
+
+        for comp in project.components.values():
+            if len(comp.pins) != 2:
+                continue
+            n1 = project.net_for_pin(comp.designator, comp.pins[0].pin_number)
+            n2 = project.net_for_pin(comp.designator, comp.pins[1].pin_number)
+            if n1 and n2 and _is_series_passthrough(comp, n1, n2):
+                label = f"{comp.designator}({comp.value or comp.device_title})"
+                self.adj.setdefault(n1, []).append((n2, label))
+                self.adj.setdefault(n2, []).append((n1, label))
+                self.bridges.append(f"{n1} --[{label}]--> {n2}")
+
+        self._cache: Dict[str, Tuple[Set[str], List[str]]] = {}
+
+    def expand_net(self, start_net: str) -> Tuple[Set[str], List[str]]:
+        """Return (all_reachable_nets, via_passive_labels) starting from start_net."""
+        if start_net in self._cache:
+            return self._cache[start_net]
+        visited: Set[str] = {start_net}
+        vias: List[str] = []
+        queue = [start_net]
+        while queue:
+            cur = queue.pop(0)
+            for nxt, via in self.adj.get(cur, ()):
+                if via not in vias:
+                    vias.append(via)
+                if nxt not in visited:
+                    visited.add(nxt)
+                    queue.append(nxt)
+        for n in visited:
+            self._cache[n] = (visited, vias)
+        return visited, vias
+
+    def logical_pins(self, start_net: str) -> Tuple[List[NetPinRef], Set[str], List[str]]:
+        nets, vias = self.expand_net(start_net)
+        pins: List[NetPinRef] = []
+        seen: Set[Tuple[str, str]] = set()
+        for n in sorted(nets):
+            pnet = self.project.nets.get(n)
+            if not pnet:
+                continue
+            for ref in pnet.pins:
+                key = (ref.component_id, ref.pin_number)
+                if key not in seen:
+                    seen.add(key)
+                    pins.append(ref)
+        return pins, nets, vias
+
+
 def _is_regulator(comp: ComponentInstance) -> bool:
     upper = f"{comp.device_title} {comp.name}".upper()
     if any(k in upper for k in KNOWN_REGULATORS):
@@ -269,13 +342,11 @@ def _decode_generic_gpio(pin_name: str) -> Tuple[Optional[str], Optional[int], O
     rk = _decode_rockchip_gpio(pin_name)
     if rk[0]:
         return rk
-    # STM32 style: PA5 / PB12
     m_stm = re.search(r"\bP([A-K])(\d{1,2})\b", pin_name.upper())
     if m_stm:
         bank = ord(m_stm.group(1)) - ord("A")
         idx = int(m_stm.group(2))
         return (f"P{m_stm.group(1)}{idx}", bank, idx, str(idx))
-    # ESP32 / generic GPIO<N> or IO<N>
     m_gen = re.search(r"\b(?:GPIO|IO)(\d{1,2})\b", pin_name.upper())
     if m_gen:
         idx = int(m_gen.group(1))
@@ -337,7 +408,20 @@ def _extract_power_rails(project: ParsedProject) -> Dict[str, PowerRail]:
             consumers=consumers,
         )
 
-    # Link regulators (VIN -> VOUT)
+    # Detect decoupling capacitors tied between a positive power rail and GND
+    for comp in project.components.values():
+        if not _is_capacitor(comp) or len(comp.pins) < 2:
+            continue
+        pin_nets = [project.net_for_pin(comp.designator, p.pin_number) for p in comp.pins]
+        has_gnd = any(n and is_ground_net(n) for n in pin_nets)
+        if not has_gnd:
+            continue
+        for n in pin_nets:
+            if n and n in rails and not rails[n].is_ground:
+                if comp.designator not in rails[n].decoupling_caps:
+                    rails[n].decoupling_caps.append(comp.designator)
+
+    # Link regulators (VIN -> VOUT) and attach dropout specs
     for comp in project.components.values():
         if not _is_regulator(comp):
             continue
@@ -357,43 +441,47 @@ def _extract_power_rails(project: ParsedProject) -> Dict[str, PowerRail]:
             rail.regulator_designator = comp.designator
             rail.regulator_device = comp.device_title
             rail.source_rail = vin_net
-            if rail.voltage_mv is None:
-                for key, mv in KNOWN_REGULATORS.items():
-                    if key in comp.device_title.upper():
-                        rail.voltage_mv = mv
-                        break
+            if vin_net and vin_net in rails:
+                rail.source_voltage_mv = rails[vin_net].voltage_mv
+            spec = lookup_regulator_spec(comp.device_title)
+            if spec:
+                rail.dropout_mv = spec.get("dropout_mv")
+                if rail.voltage_mv is None:
+                    rail.voltage_mv = spec.get("vout_mv")
     return rails
 
 
-def _find_pullups_for_net(
+def _find_pullups_for_nets(
     project: ParsedProject,
-    net_name: str,
+    net_names: Set[str],
     power_rails: Dict[str, PowerRail],
 ) -> List[PullupInfo]:
-    net = project.nets.get(net_name)
-    if not net:
-        return []
     pullups: List[PullupInfo] = []
-    for ref in net.pins:
-        comp = project.components.get(ref.component_id)
-        if not comp or not _is_resistor(comp):
+    seen_res: Set[str] = set()
+    for net_name in sorted(net_names):
+        net = project.nets.get(net_name)
+        if not net:
             continue
-        # Check the other pin(s) of the resistor
-        for other_pin in comp.pins:
-            if other_pin.pin_number == ref.pin_number:
+        for ref in net.pins:
+            comp = project.components.get(ref.component_id)
+            if not comp or not _is_resistor(comp) or comp.designator in seen_res:
                 continue
-            other_net = project.net_for_pin(comp.designator, other_pin.pin_number)
-            if other_net and other_net in power_rails and not power_rails[other_net].is_ground:
-                rail = power_rails[other_net]
-                pullups.append(
-                    PullupInfo(
-                        resistor_designator=comp.designator,
-                        resistor_value=comp.value or comp.device_title,
-                        net_name=net_name,
-                        rail_name=other_net,
-                        rail_voltage_mv=rail.voltage_mv,
+            for other_pin in comp.pins:
+                if other_pin.pin_number == ref.pin_number:
+                    continue
+                other_net = project.net_for_pin(comp.designator, other_pin.pin_number)
+                if other_net and other_net in power_rails and not power_rails[other_net].is_ground:
+                    seen_res.add(comp.designator)
+                    rail = power_rails[other_net]
+                    pullups.append(
+                        PullupInfo(
+                            resistor_designator=comp.designator,
+                            resistor_value=comp.value or comp.device_title,
+                            net_name=net_name,
+                            rail_name=other_net,
+                            rail_voltage_mv=rail.voltage_mv,
+                        )
                     )
-                )
     return pullups
 
 
@@ -417,13 +505,12 @@ def _component_supply_rails(
         if not pnet or pnet not in power_rails or power_rails[pnet].is_ground:
             continue
         pname = p.pin_name.upper()
-        if any(k in pname for k in ("VDD", "VCC", "VIO", "AVDD", "DVDD", "PWR")):
+        if any(k in pname for k in ("VDD", "VCC", "VIO", "AVDD", "DVDD", "PVDD", "PWR")):
             if pnet not in rails_used:
                 rails_used.append(pnet)
-            if "VDDIO" in pname or "VIO" in pname:
+            if "VDDIO" in pname or "VIO" in pname or "PVDD" in pname:
                 io_voltage_mv = power_rails[pnet].voltage_mv
     if io_voltage_mv is None and rails_used:
-        # Fallback to lowest positive rail connected to VCC/VDD pins
         voltages = [power_rails[r].voltage_mv for r in rails_used if power_rails[r].voltage_mv]
         if voltages:
             io_voltage_mv = min(voltages)
@@ -456,6 +543,7 @@ def _infer_i2c_address(
 
 def _extract_peripheral_gpios(
     project: ParsedProject,
+    logical: _LogicalNetGraph,
     comp: ComponentInstance,
     host: Optional[HostController],
 ) -> List[GpioBinding]:
@@ -485,10 +573,8 @@ def _extract_peripheral_gpios(
         if pnet.upper().endswith("_N") or pnet.upper().endswith("_L"):
             active_low = True
 
-        net = project.nets.get(pnet)
-        if not net:
-            continue
-        for ref in net.pins:
+        pins, _nets, _vias = logical.logical_pins(pnet)
+        for ref in pins:
             if ref.designator != host.designator:
                 continue
             gpio_label, bank, pin_idx, pin_macro = _decode_generic_gpio(ref.pin_name)
@@ -520,19 +606,84 @@ def _extract_peripheral_gpios(
     return bindings
 
 
+def _extract_host_i2c_mux(pin_name: str, expected_bus: Optional[str] = None) -> Optional[str]:
+    """Extract Rockchip/SoC I2C mux token like 'I2C1_SCL_M0' or 'I2C3_SDA_M1' from a pin name."""
+    matches = re.findall(r"I2C(\d+)_(SCL|SDA)(?:_(M\d+))?", pin_name.upper())
+    if not matches:
+        return None
+    for bus_num, sig, mux in matches:
+        bname = f"i2c{bus_num}"
+        if expected_bus is None or bname == expected_bus:
+            return f"I2C{bus_num}_{sig}_{mux}" if mux else f"I2C{bus_num}_{sig}"
+    bus_num, sig, mux = matches[0]
+    return f"I2C{bus_num}_{sig}_{mux}" if mux else f"I2C{bus_num}_{sig}"
+
+
+def _pin_is_i2c_scl(pin_name: str) -> bool:
+    u = pin_name.upper()
+    return bool(re.search(r"(?:^|/|_|-)I2C\d*_SCL(?:$|_|/)|(?:^|/|_|-)SCL(?:$|_|/)|CCLK", u))
+
+
+def _pin_is_i2c_sda(pin_name: str) -> bool:
+    u = pin_name.upper()
+    return bool(re.search(r"(?:^|/|_|-)I2C\d*_SDA(?:$|_|/)|(?:^|/|_|-)SDA(?:$|_|/)|CDATA", u))
+
+
 def _extract_i2c_buses(
     project: ParsedProject,
+    logical: _LogicalNetGraph,
     host: Optional[HostController],
     power_rails: Dict[str, PowerRail],
 ) -> List[I2cBus]:
-    # Group candidate SCL/SDA nets by bus prefix (e.g. I2C1_SCL & I2C1_SDA -> i2c1)
+    # Strategy 1: explicit net name matching (e.g. I2C1_SCL / TP_I2C1_SDA)
     bus_nets: Dict[str, Dict[str, str]] = {}
-    for net_name in project.nets:
-        m = re.match(r"^(I2C\d*)[_-]?(SCL|SDA)\b", net_name.upper())
+    assigned_logical_roots: Set[str] = set()
+
+    for net_name in sorted(project.nets):
+        m = re.search(r"(I2C\d*)[_-]?(SCL|SDA)\b", net_name.upper())
         if m:
             bname = m.group(1).lower()
             sig = m.group(2).lower()
-            bus_nets.setdefault(bname, {})[sig] = net_name
+            nets_eq, _ = logical.expand_net(net_name)
+            root = min(nets_eq)
+            if sig not in bus_nets.get(bname, {}):
+                bus_nets.setdefault(bname, {})[sig] = net_name
+                assigned_logical_roots.add(root)
+
+    # Strategy 2: pin-semantic discovery for arbitrarily named nets (e.g. SENSOR_BUS_CLK / SENSOR_BUS_DAT)
+    if host:
+        host_comp = project.component_by_designator(host.designator)
+        if host_comp:
+            for p in host_comp.pins:
+                pnet = project.net_for_pin(host.designator, p.pin_number)
+                if not pnet or is_power_net(pnet):
+                    continue
+                nets_eq, _ = logical.expand_net(pnet)
+                root = min(nets_eq)
+                if root in assigned_logical_roots:
+                    continue
+                # Check if this logical net connects to at least one peripheral SCL or SDA pin
+                lpins, _, _ = logical.logical_pins(pnet)
+                periph_scl = any(
+                    r.designator != host.designator and r.designator.upper().startswith("U") and _pin_is_i2c_scl(r.pin_name)
+                    for r in lpins
+                )
+                periph_sda = any(
+                    r.designator != host.designator and r.designator.upper().startswith("U") and _pin_is_i2c_sda(r.pin_name)
+                    for r in lpins
+                )
+                if not (periph_scl or periph_sda):
+                    continue
+                sig = "scl" if periph_scl else "sda"
+                mux = _extract_host_i2c_mux(p.pin_name)
+                if mux:
+                    m_b = re.match(r"I2C(\d+)_", mux)
+                    bname = f"i2c{m_b.group(1)}" if m_b else "i2c_auto"
+                else:
+                    bname = "i2c_auto"
+                if sig not in bus_nets.get(bname, {}):
+                    bus_nets.setdefault(bname, {})[sig] = pnet
+                    assigned_logical_roots.add(root)
 
     buses: List[I2cBus] = []
     for bname, sigs in sorted(bus_nets.items()):
@@ -541,8 +692,11 @@ def _extract_i2c_buses(
         if not scl_net or not sda_net:
             continue
 
-        scl_pullups = _find_pullups_for_net(project, scl_net, power_rails)
-        sda_pullups = _find_pullups_for_net(project, sda_net, power_rails)
+        scl_pins, scl_eq_nets, scl_vias = logical.logical_pins(scl_net)
+        sda_pins, sda_eq_nets, sda_vias = logical.logical_pins(sda_net)
+
+        scl_pullups = _find_pullups_for_nets(project, scl_eq_nets, power_rails)
+        sda_pullups = _find_pullups_for_nets(project, sda_eq_nets, power_rails)
 
         bus_voltage_mv: Optional[int] = None
         for pu in scl_pullups + sda_pullups:
@@ -550,30 +704,40 @@ def _extract_i2c_buses(
                 bus_voltage_mv = pu.rail_voltage_mv
                 break
 
-        scl_pins = project.nets[scl_net].pins
-        sda_pins = project.nets[sda_net].pins
         scl_comps = {r.component_id: r for r in scl_pins}
         sda_comps = {r.component_id: r for r in sda_pins}
 
         host_scl_pin: Optional[str] = None
         host_sda_pin: Optional[str] = None
+        host_scl_mux: Optional[str] = None
+        host_sda_mux: Optional[str] = None
+        has_level_shifter = False
         devices: List[I2cDeviceNode] = []
 
         for cid in sorted(set(scl_comps) & set(sda_comps)):
             comp = project.components.get(cid)
             if not comp or _is_resistor(comp):
                 continue
+            if any(ls in comp.device_title.upper() for ls in KNOWN_LEVEL_SHIFTERS):
+                has_level_shifter = True
+                continue
             if host and comp.designator == host.designator:
                 host_scl_pin = f"{scl_comps[cid].pin_number} ({scl_comps[cid].pin_name})"
                 host_sda_pin = f"{sda_comps[cid].pin_number} ({sda_comps[cid].pin_name})"
+                host_scl_mux = _extract_host_i2c_mux(scl_comps[cid].pin_name, expected_bus=bname)
+                host_sda_mux = _extract_host_i2c_mux(sda_comps[cid].pin_name, expected_bus=bname)
                 continue
 
             spec = _lookup_known_chip(comp.device_title, KNOWN_I2C_CHIPS)
             addr_hex, addr_src = _infer_i2c_address(project, comp, spec, power_rails)
             supply_rails, io_mv = _component_supply_rails(project, comp, power_rails)
-            gpios = _extract_peripheral_gpios(project, comp, host)
+            gpios = _extract_peripheral_gpios(project, logical, comp, host)
 
-            compatible = spec["compatible"] if spec else f"generic,{re.sub(r'[^a-z0-9]+', '-', comp.device_title.lower()).strip('-')}"
+            compatible = (
+                spec["compatible"]
+                if spec
+                else f"generic,{re.sub(r'[^a-z0-9]+', '-', comp.device_title.lower()).strip('-')}"
+            )
             node_prefix = spec["node_prefix"] if spec else "i2c-device"
             addr_clean = addr_hex[2:] if addr_hex and addr_hex.startswith("0x") else "00"
             dts_node_name = f"{node_prefix}@{addr_clean}"
@@ -599,9 +763,13 @@ def _extract_i2c_buses(
                 sda_net=sda_net,
                 host_scl_pin=host_scl_pin,
                 host_sda_pin=host_sda_pin,
+                host_scl_mux=host_scl_mux,
+                host_sda_mux=host_sda_mux,
                 scl_pullups=scl_pullups,
                 sda_pullups=sda_pullups,
                 bus_voltage_mv=bus_voltage_mv,
+                series_passives=sorted(set(scl_vias + sda_vias)),
+                has_level_shifter=has_level_shifter,
                 devices=sorted(devices, key=lambda d: d.designator),
             )
         )
@@ -610,13 +778,14 @@ def _extract_i2c_buses(
 
 def _extract_spi_buses(
     project: ParsedProject,
+    logical: _LogicalNetGraph,
     host: Optional[HostController],
     power_rails: Dict[str, PowerRail],
 ) -> List[SpiBus]:
     bus_nets: Dict[str, Dict[str, Any]] = {}
     for net_name in project.nets:
         u = net_name.upper()
-        m = re.match(r"^(SPI\d*)[_-]?(CLK|SCLK|SCK|MOSI|MISO|CS\d*(?:_N)?)\b", u)
+        m = re.search(r"(SPI\d*)[_-]?(CLK|SCLK|SCK|MOSI|MISO|CS\d*(?:_N)?)\b", u)
         if not m:
             continue
         bname = m.group(1).lower()
@@ -640,7 +809,8 @@ def _extract_spi_buses(
         if not clk_net:
             continue
 
-        clk_comps = {r.component_id for r in project.nets[clk_net].pins}
+        clk_pins, _, _ = logical.logical_pins(clk_net)
+        clk_comps = {r.component_id for r in clk_pins}
         host_pins: Dict[str, str] = {}
         if host:
             for sig_key, net_candidate in (
@@ -650,7 +820,8 @@ def _extract_spi_buses(
                 ("cs0", cs_nets[0] if cs_nets else None),
             ):
                 if net_candidate and net_candidate in project.nets:
-                    for ref in project.nets[net_candidate].pins:
+                    lp, _, _ = logical.logical_pins(net_candidate)
+                    for ref in lp:
                         if ref.designator == host.designator:
                             host_pins[sig_key] = f"{ref.pin_number} ({ref.pin_name})"
                             break
@@ -664,7 +835,8 @@ def _extract_spi_buses(
             cs_net: Optional[str] = None
             cs_idx = 0
             for idx, candidate_cs in enumerate(cs_nets):
-                if any(r.component_id == cid for r in project.nets[candidate_cs].pins):
+                cs_lp, _, _ = logical.logical_pins(candidate_cs)
+                if any(r.component_id == cid for r in cs_lp):
                     cs_net = candidate_cs
                     cs_idx = idx
                     break
@@ -704,11 +876,12 @@ def _extract_spi_buses(
 
 def _extract_uart_buses(
     project: ParsedProject,
+    logical: _LogicalNetGraph,
     host: Optional[HostController],
 ) -> List[UartBus]:
     bus_nets: Dict[str, Dict[str, str]] = {}
     for net_name in project.nets:
-        m = re.match(r"^(UART\d*)[_-]?(TX|RX)\b", net_name.upper())
+        m = re.search(r"(UART\d*)[_-]?(TX|RX)\b", net_name.upper())
         if m:
             bus_nets.setdefault(m.group(1).lower(), {})[m.group(2).lower()] = net_name
 
@@ -721,16 +894,18 @@ def _extract_uart_buses(
         endpoints: Set[str] = set()
 
         if tx_net and tx_net in project.nets:
-            for ref in project.nets[tx_net].pins:
+            lp, _, _ = logical.logical_pins(tx_net)
+            for ref in lp:
                 if host and ref.designator == host.designator:
                     host_tx_pin = f"{ref.pin_number} ({ref.pin_name})"
-                elif ref.designator:
+                elif ref.designator and not _is_resistor(project.components[ref.component_id]):
                     endpoints.add(f"{ref.designator} ({ref.device_title})")
         if rx_net and rx_net in project.nets:
-            for ref in project.nets[rx_net].pins:
+            lp, _, _ = logical.logical_pins(rx_net)
+            for ref in lp:
                 if host and ref.designator == host.designator:
                     host_rx_pin = f"{ref.pin_number} ({ref.pin_name})"
-                elif ref.designator:
+                elif ref.designator and not _is_resistor(project.components[ref.component_id]):
                     endpoints.add(f"{ref.designator} ({ref.device_title})")
 
         buses.append(
@@ -746,13 +921,53 @@ def _extract_uart_buses(
     return buses
 
 
+def _extract_usb_interfaces(project: ParsedProject, logical: _LogicalNetGraph) -> List[UsbInterface]:
+    usb_nets: Dict[str, Dict[str, str]] = {}
+    for net_name in project.nets:
+        m = re.match(r"^(USB\d*)[_-]?(DP|DM|D_P|D_N|D\+|D-)$", net_name.upper())
+        if not m:
+            continue
+        uname = m.group(1).lower()
+        sig = "dp" if m.group(2) in ("DP", "D_P", "D+") else "dm"
+        usb_nets.setdefault(uname, {})[sig] = net_name
+
+    interfaces: List[UsbInterface] = []
+    for uname, sigs in sorted(usb_nets.items()):
+        dp = sigs.get("dp")
+        dm = sigs.get("dm")
+        if not dp or not dm:
+            continue
+        dp_pins, _, _ = logical.logical_pins(dp)
+        dm_pins, _, _ = logical.logical_pins(dm)
+        esd_comps: Set[str] = set()
+        for ref in dp_pins + dm_pins:
+            comp = project.components.get(ref.component_id)
+            if not comp:
+                continue
+            blob = f"{comp.designator} {comp.device_title} {comp.name}".upper()
+            if comp.designator.upper().startswith(("D", "TVS", "ESD")) or any(k in blob for k in KNOWN_ESD_KEYWORDS):
+                esd_comps.add(f"{comp.designator}({comp.device_title})")
+        interfaces.append(
+            UsbInterface(
+                name=uname,
+                dp_net=dp,
+                dm_net=dm,
+                has_esd_protection=bool(esd_comps),
+                esd_components=sorted(esd_comps),
+            )
+        )
+    return interfaces
+
+
 def build_hardware_ir(project: ParsedProject) -> HardwareIR:
     """Build the semantic HardwareIR from a parsed eprj3 schematic project."""
+    logical = _LogicalNetGraph(project)
     host = _identify_host(project)
     power_rails = _extract_power_rails(project)
-    i2c_buses = _extract_i2c_buses(project, host, power_rails)
-    spi_buses = _extract_spi_buses(project, host, power_rails)
-    uart_buses = _extract_uart_buses(project, host)
+    i2c_buses = _extract_i2c_buses(project, logical, host, power_rails)
+    spi_buses = _extract_spi_buses(project, logical, host, power_rails)
+    uart_buses = _extract_uart_buses(project, logical, host)
+    usb_interfaces = _extract_usb_interfaces(project, logical)
 
     return HardwareIR(
         project_name=project.name,
@@ -762,6 +977,8 @@ def build_hardware_ir(project: ParsedProject) -> HardwareIR:
         i2c_buses=i2c_buses,
         spi_buses=spi_buses,
         uart_buses=uart_buses,
+        usb_interfaces=usb_interfaces,
+        series_bridges=logical.bridges,
         component_count=len(project.components),
         net_count=len(project.nets),
     )

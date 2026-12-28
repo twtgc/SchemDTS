@@ -150,12 +150,17 @@ def _check_i2c_rules(project: ParsedProject, ir: HardwareIR) -> List[ReviewFindi
                     )
                 )
 
-        # 3. DRV-I2C-002: Cross-voltage-domain mismatch on I2C bus
+        # 3. DRV-I2C-002: Cross-voltage-domain mismatch on I2C bus (skip if level shifter present)
         device_io_mvs: Set[int] = set()
         for dev in bus.devices:
             if dev.io_voltage_mv:
                 device_io_mvs.add(dev.io_voltage_mv)
-            if bus.bus_voltage_mv and dev.io_voltage_mv and abs(bus.bus_voltage_mv - dev.io_voltage_mv) >= 500:
+            if (
+                not bus.has_level_shifter
+                and bus.bus_voltage_mv
+                and dev.io_voltage_mv
+                and abs(bus.bus_voltage_mv - dev.io_voltage_mv) >= 500
+            ):
                 findings.append(
                     ReviewFinding(
                         rule_id="DRV-I2C-002",
@@ -183,6 +188,43 @@ def _check_i2c_rules(project: ParsedProject, ir: HardwareIR) -> List[ReviewFindi
                         ),
                     )
                 )
+
+        # 3b. DRV-MUX-001: SoC Pinmux group mismatch (e.g. I2C1_SCL_M0 paired with I2C1_SDA_M1)
+        if bus.host_scl_mux and bus.host_sda_mux:
+            m_scl = re.match(r"I2C(\d+)_SCL(?:_(M\d+))?$", bus.host_scl_mux)
+            m_sda = re.match(r"I2C(\d+)_SDA(?:_(M\d+))?$", bus.host_sda_mux)
+            if m_scl and m_sda:
+                scl_bus_id, scl_mux_grp = m_scl.group(1), m_scl.group(2)
+                sda_bus_id, sda_mux_grp = m_sda.group(1), m_sda.group(2)
+                host_des = ir.host.designator if ir.host else "U1"
+                if scl_bus_id != sda_bus_id or (scl_mux_grp and sda_mux_grp and scl_mux_grp != sda_mux_grp):
+                    findings.append(
+                        ReviewFinding(
+                            rule_id="DRV-MUX-001",
+                            severity="ERROR",
+                            category="PINMUX",
+                            title=f"SoC Pinmux 复用组不匹配：`{bus.host_scl_mux}` 与 `{bus.host_sda_mux}` 无法组合",
+                            evidence=(
+                                f"总线 `{bus.bus_name}` 在主控 `{host_des}` 上：SCL 连接至 `{bus.host_scl_pin}` ({bus.host_scl_mux})，"
+                                f"SDA 连接至 `{bus.host_sda_pin}` ({bus.host_sda_mux})。"
+                                "Linux pinctrl 控制器不支持将同一路 I2C 拆分跨不同控制器编号或 M0/M1 复用组，打板后驱动无法初始化该总线。"
+                            ),
+                            recommendation=(
+                                f"将 SCL 与 SDA 调整至同一 I2C 控制器的同一复用组（例如统一使用 `I2C{scl_bus_id}_SCL_{scl_mux_grp or 'M0'}` 与 `I2C{scl_bus_id}_SDA_{scl_mux_grp or 'M0'}`）。"
+                            ),
+                            components=[host_des],
+                            nets=[bus.scl_net, bus.sda_net],
+                            repair_action=RepairAction(
+                                kind="annotate_component",
+                                auto_fixable=True,
+                                summary=f"在主控 {host_des} 旁标注 Pinmux 复用组冲突 ({bus.host_scl_mux} vs {bus.host_sda_mux})",
+                                params={
+                                    "component": host_des,
+                                    "text": f"[SchemDTS ERROR DRV-MUX-001] Pinmux mismatch on {bus.bus_name}: {bus.host_scl_mux} vs {bus.host_sda_mux}!",
+                                },
+                            ),
+                        )
+                    )
 
         if not bus.bus_voltage_mv and len(device_io_mvs) > 1 and (max(device_io_mvs) - min(device_io_mvs) >= 500):
             findings.append(
@@ -340,6 +382,64 @@ def _check_power_rails(project: ParsedProject, ir: HardwareIR) -> List[ReviewFin
     for rail_name, rail in sorted(ir.power_rails.items()):
         if rail.is_ground:
             continue
+
+        # DRV-PWR-003: LDO / Regulator dropout headroom check
+        if (
+            rail.regulator_designator
+            and rail.source_voltage_mv is not None
+            and rail.voltage_mv is not None
+            and rail.dropout_mv is not None
+        ):
+            required_vin = rail.voltage_mv + rail.dropout_mv
+            if rail.source_voltage_mv < required_vin:
+                findings.append(
+                    ReviewFinding(
+                        rule_id="DRV-PWR-003",
+                        severity="ERROR",
+                        category="POWER",
+                        title=f"稳压器 `{rail.regulator_designator}` ({rail.regulator_device}) 输入压差不足",
+                        evidence=(
+                            f"`{rail.regulator_designator}` 输出 `{rail_name}` ({_fmt_v(rail.voltage_mv)})，"
+                            f"最小压差 (Dropout) 为 {_fmt_v(rail.dropout_mv)}，要求输入电压 ≥ {_fmt_v(required_vin)}；"
+                            f"但当前上游输入 `{rail.source_rail}` 仅为 {_fmt_v(rail.source_voltage_mv)}，无法正常稳压。"
+                        ),
+                        recommendation=(
+                            f"将 `{rail.regulator_designator}` 替换为低压差 LDO（如 ME6211 / RT9193，压差 ~0.2V），"
+                            f"或将其输入改接至更高上游电源轨（如 `VBUS_5V`）。"
+                        ),
+                        components=[rail.regulator_designator],
+                        nets=[rail.source_rail or "", rail_name],
+                        repair_action=RepairAction(
+                            kind="annotate_component",
+                            auto_fixable=True,
+                            summary=f"在稳压器 {rail.regulator_designator} 旁标注压差不足风险",
+                            params={
+                                "component": rail.regulator_designator,
+                                "text": f"[SchemDTS ERROR DRV-PWR-003] LDO dropout violation: Vin={_fmt_v(rail.source_voltage_mv)} < Vout({_fmt_v(rail.voltage_mv)})+Vdrop({_fmt_v(rail.dropout_mv)})!",
+                            },
+                        ),
+                    )
+                )
+
+        # DRV-PWR-004: Missing decoupling capacitor on active IC power rail (WARNING)
+        active_ic_consumers = [c for c in rail.consumers if c.upper().startswith("U")]
+        if active_ic_consumers and not rail.decoupling_caps:
+            findings.append(
+                ReviewFinding(
+                    rule_id="DRV-PWR-004",
+                    severity="WARNING",
+                    category="POWER",
+                    title=f"电源轨 `{rail_name}` 缺少去耦电容",
+                    evidence=(
+                        f"电源轨 `{rail_name}` 为 {len(active_ic_consumers)} 颗芯片（{', '.join(active_ic_consumers[:6])}）供电，"
+                        "但未检测到跨接至 GND 的去耦电容（如 100nF / 1uF）。"
+                    ),
+                    recommendation=f"在每颗芯片的 `{rail_name}` 电源引脚附近放置 100nF (0402) 陶瓷去耦电容并就近接地。",
+                    components=active_ic_consumers,
+                    nets=[rail_name],
+                )
+            )
+
         if rail.regulator_designator:
             continue
         # Allow typical external power input rails (VBUS_5V, VBAT, VIN, etc.)
@@ -380,6 +480,25 @@ def _check_power_rails(project: ParsedProject, ir: HardwareIR) -> List[ReviewFin
     return findings
 
 
+def _check_usb_esd(ir: HardwareIR) -> List[ReviewFinding]:
+    findings: List[ReviewFinding] = []
+    for usb in ir.usb_interfaces:
+        if not usb.has_esd_protection:
+            findings.append(
+                ReviewFinding(
+                    rule_id="DRV-USB-001",
+                    severity="WARNING",
+                    category="ESD",
+                    title=f"USB 差分接口 `{usb.name}` 缺少 ESD / TVS 静电保护器件",
+                    evidence=f"检测到差分信号 `{usb.dp_net}` / `{usb.dm_net}`，但未发现并联的 ESD/TVS 保护芯片（如 USBLC6-2SC6 / SRV05-4）。",
+                    recommendation=f"在 `{usb.dp_net}` 与 `{usb.dm_net}` 靠近连接器端增加低结电容（<1pF）ESD 保护器件。",
+                    components=[],
+                    nets=[usb.dp_net, usb.dm_net],
+                )
+            )
+    return findings
+
+
 def review_hardware(project: ParsedProject, ir: HardwareIR) -> ReviewReport:
     """Run all driver-grade hardware review checks and return a ReviewReport."""
     findings: List[ReviewFinding] = []
@@ -387,6 +506,7 @@ def review_hardware(project: ParsedProject, ir: HardwareIR) -> ReviewReport:
     findings.extend(_check_uart_rules(project, ir))
     findings.extend(_check_critical_gpio_pins(project, ir))
     findings.extend(_check_power_rails(project, ir))
+    findings.extend(_check_usb_esd(ir))
 
     severity_rank = {"ERROR": 0, "WARNING": 1}
     findings.sort(key=lambda f: (severity_rank.get(f.severity, 9), f.rule_id, ",".join(f.components)))

@@ -21,8 +21,9 @@
 | **驱动级「防炸板」审查（ERC++）** | Case 2: 6 类经典注错板（缺上拉/地址冲突/3.3V-1.8V 混接/UART 未交叉/RST 悬空/无源电源轨） | **6/6 (100%) 精准检出**，健康板误报 **0%** | 28.2 ms |
 | **CLI 真机回写自动修图闭环** | Case 2 → `case2_buggy_bringup_board_repaired` | CLI 自动补放 `R5/R6` 4.7kΩ 上拉、拆线交叉重连 `CH340C` UART、落图 4 条审查批注；`LCEDA-Pro format validate` **0 ERROR**，二次复检对应告警清零 | 真机闭环 ✅ |
 | **硬件改版 Pin Drift 检测** | Case 3: Rev1 → Rev2 改版板对比 V1 `.dtsi` | **3/3 (100%)** 抓出 GPIO 漂移、I2C 地址变更与总线迁移，自动产出 Unified Diff `.patch` | 28.7 ms |
-| **跨平台 MCU 泛化验证** | Case 4: `ESP32-S3-WROOM-1` 控制板 | 同时输出 `.dtsi` + 固件可直接 `#include` 的 **`board_pinmap.h`** + Bring-up 清单，误报 **0** | 11.1 ms |
-| **AI 生态接入** | Agent & MCP | 内置 OpenAI 兼容 Tool-Calling Agent（无 Key 优雅降级）+ 零依赖 stdio **MCP Server**（`schemdts mcp`） | 23/23 测试通过 |
+| **跨平台 MCU 泛化验证** | Case 4: `ESP32-S3-WROOM-1` 控制板 | 同时输出 `.dtsi` + 固件可直接 `#include` 的 **`board_pinmap.h`** + Bring-up 清单，误报 **0** | 9.6 ms |
+| **多页工业级复杂板盲测（王牌 1+3）** | Case 5: 双页 `RV1106` + `ES8311`（串联 0Ω/22Ω + 非常规网名 + Pinmux M0/M1 冲突 + LDO 压差） | 跨页穿透 0Ω/22Ω 精准发现 `ES8311@0x18`；命中 **`DRV-MUX-001`**、**`DRV-PWR-003`**、**`DRV-PWR-004`**、**`DRV-USB-001`**；双页格式门禁 **0 ERROR** | 29.0 ms |
+| **真机 ADB 验证 & AI 生态** | `bringup_verify.sh` + Agent + MCP | 一键生成 POSIX 合法的 Android/Linux **`bringup_verify.sh`**（自动查 Regulator 电压 / `i2cdetect` / `/proc/interrupts`）；27/27 测试通过 | 27/27 测试通过 |
 
 ---
 
@@ -70,10 +71,11 @@ PYTHONPATH=src python3 -m schemdts doctor
 # 2. 解析 .eprj3 工程导出 Hardware IR JSON
 PYTHONPATH=src python3 -m schemdts inspect benchmarks/case1_android_sensor_board
 
-# 3. 正向生成 Linux/Android .dtsi、C board_pinmap.h 与 Bring-up 清单
+# 3. 正向生成 Linux/Android .dtsi、C board_pinmap.h、Bring-up 清单与 ADB 真机自检脚本
 PYTHONPATH=src python3 -m schemdts generate benchmarks/case1_android_sensor_board \
   --out-dts benchmarks/case1_android_sensor_board/generated/rv1106-sensor-board.dtsi \
-  --out-checklist benchmarks/case1_android_sensor_board/generated/BRINGUP_CHECKLIST.md
+  --out-checklist benchmarks/case1_android_sensor_board/generated/BRINGUP_CHECKLIST.md \
+  --out-adb-script benchmarks/case1_android_sensor_board/generated/bringup_verify.sh
 
 # 4. 运行驱动级「防炸板」审查（ERC++）
 PYTHONPATH=src python3 -m schemdts review benchmarks/case2_buggy_bringup_board
@@ -107,6 +109,7 @@ PYTHONPATH=src python3 -m schemdts mcp
   - **Case 2（防炸板注错板 & CLI 修复闭环）**：[原工程](benchmarks/case2_buggy_bringup_board/case2_buggy_bringup_board.eprj3) ｜ [修复后工程](benchmarks/case2_buggy_bringup_board_repaired/case2_buggy_bringup_board_repaired.eprj3) ｜ [审查报告](benchmarks/case2_buggy_bringup_board/generated/REVIEW_REPORT.md) ｜ [修图闭环验证](benchmarks/case2_buggy_bringup_board/generated/REPAIR_VERIFICATION.md)
   - **Case 3（Rev2 硬件改版 Pin Drift）**：[工程](benchmarks/case3_rev2_pin_drift/case3_rev2_pin_drift.eprj3) ｜ [漂移报告](benchmarks/case3_rev2_pin_drift/generated/PIN_DRIFT_REPORT.md) ｜ [`.patch`](benchmarks/case3_rev2_pin_drift/generated/rev1_to_rev2.patch)
   - **Case 4（ESP32-S3 跨平台泛化板）**：[工程](benchmarks/case4_esp32s3_control_board/case4_esp32s3_control_board.eprj3) ｜ [`board_pinmap.h`](benchmarks/case4_esp32s3_control_board/generated/board_pinmap.h) ｜ [`.dtsi`](benchmarks/case4_esp32s3_control_board/generated/esp32s3-control-board.dtsi)
+  - **Case 5（双页复杂工业板：0Ω/22Ω穿透 + Pinmux M0/M1 + LDO 压差 + ES8311）**：[工程](benchmarks/case5_complex_multipage_board/case5_complex_multipage_board.eprj3) ｜ [审查报告](benchmarks/case5_complex_multipage_board/generated/REVIEW_REPORT.md) ｜ [`.dtsi`](benchmarks/case5_complex_multipage_board/generated/rv1106-audio-sensor-multipage.dtsi) ｜ [ADB 真机自检脚本](benchmarks/case5_complex_multipage_board/generated/bringup_verify.sh)
 
 ---
 

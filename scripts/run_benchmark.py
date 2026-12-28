@@ -17,6 +17,7 @@ from typing import List, Tuple
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from schemdts.bringup_script import generate_adb_bringup_script  # noqa: E402
 from schemdts.drift_checker import compare_schematic_vs_dtsi  # noqa: E402
 from schemdts.dts_generator import (  # noqa: E402
     generate_bringup_checklist,
@@ -179,6 +180,49 @@ def run_all(with_live_validate: bool = False) -> Tuple[bool, str]:
     (gen4_dir / "esp32s3-control-board.dtsi").write_text(dts4, encoding="utf-8")
     (gen4_dir / "board_pinmap.h").write_text(hdr4, encoding="utf-8")
     (gen4_dir / "BRINGUP_CHECKLIST.md").write_text(chk4, encoding="utf-8")
+
+    # Save Case 1 ADB bring-up verification script
+    gen1_dir = BENCHMARKS / "case1_android_sensor_board" / "generated"
+    gen1_dir.mkdir(parents=True, exist_ok=True)
+    (gen1_dir / "bringup_verify.sh").write_text(generate_adb_bringup_script(ir1), encoding="utf-8")
+
+    # Case 5: Multi-page Industrial Complex Board (series 0R/22R, custom nets, Pinmux M0/M1, LDO dropout, ES8311)
+    t0 = time.perf_counter()
+    p5 = parse_eprj3_project(BENCHMARKS / "case5_complex_multipage_board")
+    ir5 = build_hardware_ir(p5)
+    dts5 = generate_dtsi(ir5)
+    dts5_ok, _ = validate_dtsi_syntax(dts5)
+    rev5 = review_hardware(p5, ir5)
+    adb5 = generate_adb_bringup_script(ir5)
+    ms5 = (time.perf_counter() - t0) * 1000
+    r5_ids = {f.rule_id for f in rev5.findings}
+    c5_pass = (
+        len(p5.sheets) == 2
+        and dts5_ok
+        and 'compatible = "everest,es8311";' in dts5
+        and "DRV-MUX-001" in r5_ids
+        and "DRV-PWR-003" in r5_ids
+        and "DRV-USB-001" in r5_ids
+    )
+    all_pass = all_pass and c5_pass
+    fmt5a = check_format(BENCHMARKS / "case5_complex_multipage_board/sch/Schematic1/P1_Host_Power.esch2")
+    fmt5b = check_format(BENCHMARKS / "case5_complex_multipage_board/sch/Schematic1/P2_Sensors_Audio.esch2")
+    fmt5 = "✅ 双页 0 ERROR" if ("✅" in fmt5a and "✅" in fmt5b) else f"{fmt5a} / {fmt5b}"
+    rows.append(
+        (
+            "Case 5: 多页复杂工业板（0Ω/22Ω穿透 + Pinmux M0/M1 + LDO压差 + ES8311）",
+            f"2 页 / {len(p5.components)} 器件 / {len(p5.nets)} 网络",
+            f"跨页+串联电阻识别 `ES8311@0x18`；命中 `DRV-MUX-001` & `DRV-PWR-003` & `DRV-USB-001`；格式门禁 {fmt5}",
+            f"{ms5:.1f} ms",
+            "✅ PASS" if c5_pass else "❌ FAIL",
+        )
+    )
+    gen5_dir = BENCHMARKS / "case5_complex_multipage_board" / "generated"
+    gen5_dir.mkdir(parents=True, exist_ok=True)
+    (gen5_dir / "rv1106-audio-sensor-multipage.dtsi").write_text(dts5, encoding="utf-8")
+    (gen5_dir / "bringup_verify.sh").write_text(adb5, encoding="utf-8")
+    from schemdts.reviewer import format_review_markdown
+    (gen5_dir / "REVIEW_REPORT.md").write_text(format_review_markdown(rev5), encoding="utf-8")
 
     md_lines = [
         "# SchemDTS 基准测试与目标验收实测报告",

@@ -11,6 +11,7 @@ from typing import List, Optional
 
 from . import __version__
 from .agent import SchemDtsAgent
+from .bringup_script import generate_adb_bringup_script
 from .drift_checker import compare_schematic_vs_dtsi, format_drift_markdown
 from .dts_generator import (
     generate_bringup_checklist,
@@ -50,11 +51,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_inspect = sub.add_parser("inspect", help="Parse an eprj3 project and dump Hardware IR JSON.")
     p_inspect.add_argument("project", help="Path to .eprj3 project directory or .eprj3 manifest file.")
 
-    p_gen = sub.add_parser("generate", help="Generate Linux/Android .dtsi, C pinmap.h, and Bring-up checklist from an eprj3 project.")
+    p_gen = sub.add_parser("generate", help="Generate Linux/Android .dtsi, C pinmap.h, ADB bringup script, and checklist.")
     p_gen.add_argument("project", help="Path to .eprj3 project directory or .eprj3 manifest file.")
     p_gen.add_argument("--out-dts", default=None, help="Output path for generated .dtsi file (prints to stdout if omitted).")
     p_gen.add_argument("--out-header", default=None, help="Output path for C board_pinmap.h header (for MCU/RTOS firmware).")
     p_gen.add_argument("--out-checklist", default=None, help="Output path for Markdown Bring-up checklist.")
+    p_gen.add_argument("--out-adb-script", default=None, help="Output path for Android/Linux ADB bringup_verify.sh script.")
 
     p_rev = sub.add_parser("review", help="Run driver-grade hardware review (ERC++) on an eprj3 project.")
     p_rev.add_argument("project", help="Path to .eprj3 project directory or .eprj3 manifest file.")
@@ -128,6 +130,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 out_md = Path(ns.out_checklist)
                 out_md.parent.mkdir(parents=True, exist_ok=True)
                 out_md.write_text(checklist, encoding="utf-8")
+
+            if ns.out_adb_script:
+                adb_sh = generate_adb_bringup_script(ir)
+                out_sh = Path(ns.out_adb_script)
+                out_sh.parent.mkdir(parents=True, exist_ok=True)
+                out_sh.write_text(adb_sh, encoding="utf-8")
 
             return 0
 

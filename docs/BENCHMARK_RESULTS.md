@@ -4,11 +4,12 @@
 
 | 测试基准工程 | 工程规模 | 核心实测指标 | 耗时 | 验收结论 |
 | :--- | :--- | :--- | :--- | :--- |
-| Case 1: RV1106 Linux 传感器板（健康基线） | 12 器件 / 17 网络 | DTS 语法 ✅；审查误报 `0`；格式门禁 ✅ 0 ERROR | 27.8 ms | ✅ PASS |
-| Case 2: 经典防炸板缺陷基准板（6 处注错） | 10 器件 / 13 网络 | 检出 `6/6` (100%)，误报 `0`；格式门禁 ✅ 0 ERROR | 28.2 ms | ✅ PASS |
-| Case 2-Repaired: CLI 自动修图闭环验收 | 12 器件（自动补 R5/R6 + 交叉 UART + 4 批注） | ERROR `6 → 4`（`DRV-I2C-001` & `DRV-UART-001` 清零）；格式门禁 ✅ 0 ERROR | 26.4 ms | ✅ PASS |
-| Case 3: Rev1→Rev2 硬件改版 Pin Drift | 12 器件 / 17 网络 | 检出 `3/3` 漂移 + 生成 Unified Diff Patch；格式门禁 ✅ 0 ERROR | 28.7 ms | ✅ PASS |
-| Case 4: ESP32-S3 通用嵌入式控制板（跨平台泛化） | 8 器件 / 12 网络 | 生成 `.dtsi` + `board_pinmap.h` + Bring-up 表；审查误报 `0`；格式门禁 ✅ 0 ERROR | 11.1 ms | ✅ PASS |
+| Case 1: RV1106 Linux 传感器板（健康基线） | 12 器件 / 17 网络 | DTS 语法 ✅；审查误报 `0`；格式门禁 ✅ 0 ERROR | 27.3 ms | ✅ PASS |
+| Case 2: 经典防炸板缺陷基准板（6 处注错） | 10 器件 / 13 网络 | 检出 `6/6` (100%)，误报 `0`；格式门禁 ✅ 0 ERROR | 26.3 ms | ✅ PASS |
+| Case 2-Repaired: CLI 自动修图闭环验收 | 12 器件（自动补 R5/R6 + 交叉 UART + 4 批注） | ERROR `6 → 4`（`DRV-I2C-001` & `DRV-UART-001` 清零）；格式门禁 ✅ 0 ERROR | 26.9 ms | ✅ PASS |
+| Case 3: Rev1→Rev2 硬件改版 Pin Drift | 12 器件 / 17 网络 | 检出 `3/3` 漂移 + 生成 Unified Diff Patch；格式门禁 ✅ 0 ERROR | 30.1 ms | ✅ PASS |
+| Case 4: ESP32-S3 通用嵌入式控制板（跨平台泛化） | 8 器件 / 12 网络 | 生成 `.dtsi` + `board_pinmap.h` + Bring-up 表；审查误报 `0`；格式门禁 ✅ 0 ERROR | 9.6 ms | ✅ PASS |
+| Case 5: 多页复杂工业板（0Ω/22Ω穿透 + Pinmux M0/M1 + LDO压差 + ES8311） | 2 页 / 18 器件 / 22 网络 | 跨页+串联电阻识别 `ES8311@0x18`；命中 `DRV-MUX-001` & `DRV-PWR-003` & `DRV-USB-001`；格式门禁 ✅ 双页 0 ERROR | 29.0 ms | ✅ PASS |
 
 ## 验收项达成总览（AC-01 ~ AC-07）
 
