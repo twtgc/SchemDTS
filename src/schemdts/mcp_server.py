@@ -14,6 +14,8 @@ from typing import Any, Dict, IO, List, Optional
 
 from . import __version__
 from .bringup_script import generate_adb_bringup_script
+from .co_edit import execute_co_edit, format_co_edit_markdown
+from .datasheet_checker import audit_component_with_datasheet, format_datasheet_audit_markdown
 from .drift_checker import compare_schematic_vs_dtsi, format_drift_markdown
 from .dts_generator import (
     generate_bringup_checklist,
@@ -87,6 +89,32 @@ MCP_TOOLS: List[Dict[str, Any]] = [
             "required": ["project_path"],
         },
     },
+    {
+        "name": "schemdts_datasheet_audit",
+        "description": "Extract electrical/pin constraints from a component Datasheet (.md/.txt/.pdf) and audit the component pin-by-pin inside an .eprj3 schematic with exact datasheet citations.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "datasheet_path": {"type": "string"},
+                "component": {"type": "string", "description": "Optional designator like U11; auto-matched if omitted."},
+            },
+            "required": ["project_path", "datasheet_path"],
+        },
+    },
+    {
+        "name": "schemdts_co_edit",
+        "description": "Execute a natural-language hardware-software revision instruction (rewire/move pins via JLCEDA CLI Source APIs, run format validate, re-review, and produce synced .dtsi diff patch).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_path": {"type": "string"},
+                "instruction": {"type": "string"},
+                "output_project_dir": {"type": "string"},
+            },
+            "required": ["project_path", "instruction"],
+        },
+    },
 ]
 
 
@@ -149,6 +177,29 @@ def _call_tool(
         return {
             **dataclasses.asdict(summary),
             "markdown": format_repair_markdown(summary),
+        }
+
+    if name == "schemdts_datasheet_audit":
+        proj = parse_eprj3_project(arguments["project_path"])
+        ir = build_hardware_ir(proj)
+        report = audit_component_with_datasheet(
+            proj, ir, arguments["datasheet_path"], component_designator=arguments.get("component")
+        )
+        return {
+            **dataclasses.asdict(report),
+            "markdown": format_datasheet_audit_markdown(report),
+        }
+
+    if name == "schemdts_co_edit":
+        res = execute_co_edit(
+            arguments["project_path"],
+            arguments["instruction"],
+            output_project_dir=arguments.get("output_project_dir"),
+            client=eda_client,
+        )
+        return {
+            **dataclasses.asdict(res),
+            "markdown": format_co_edit_markdown(res),
         }
 
     raise ValueError(f"Unknown MCP tool: {name}")

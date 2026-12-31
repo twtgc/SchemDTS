@@ -68,7 +68,15 @@ class McpServerTests(unittest.TestCase):
         tool_names = {t["name"] for t in list_resp["result"]["tools"]}
         self.assertEqual(
             tool_names,
-            {"schemdts_inspect", "schemdts_review", "schemdts_generate", "schemdts_diff", "schemdts_repair"},
+            {
+                "schemdts_inspect",
+                "schemdts_review",
+                "schemdts_generate",
+                "schemdts_diff",
+                "schemdts_repair",
+                "schemdts_datasheet_audit",
+                "schemdts_co_edit",
+            },
         )
 
         # Call schemdts_review on Case 2 over stdio loop

@@ -13,50 +13,20 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from .co_edit import execute_co_edit, format_co_edit_markdown
+from .datasheet_checker import audit_component_with_datasheet, format_datasheet_audit_markdown
 from .drift_checker import compare_schematic_vs_dtsi, format_drift_markdown
 from .dts_generator import generate_bringup_checklist, generate_dtsi, validate_dtsi_syntax
 from .eda_client import EdaClient
 from .eprj3_parser import parse_eprj3_project
 from .ir import build_hardware_ir
+from .llm import LlmConfig, openai_chat_completion as _openai_chat_completion
 from .repairer import format_repair_markdown, repair_eprj3_project
 from .reviewer import format_review_markdown, review_hardware
-
-
-@dataclass(frozen=True)
-class LlmConfig:
-    api_key: str
-    base_url: str
-    model: str
-    timeout_s: float = 60.0
-
-    @classmethod
-    def from_env(cls) -> Optional["LlmConfig"]:
-        api_key = (
-            os.environ.get("SCHEMDTS_LLM_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or os.environ.get("DEEPSEEK_API_KEY")
-            or ""
-        ).strip()
-        if not api_key:
-            return None
-        base_url = (
-            os.environ.get("SCHEMDTS_LLM_BASE_URL")
-            or os.environ.get("OPENAI_BASE_URL")
-            or "https://api.openai.com/v1"
-        ).rstrip("/")
-        model = (
-            os.environ.get("SCHEMDTS_LLM_MODEL")
-            or os.environ.get("OPENAI_MODEL")
-            or "gpt-4o-mini"
-        )
-        return cls(api_key=api_key, base_url=base_url, model=model)
 
 
 @dataclass
@@ -73,41 +43,6 @@ SYSTEM_PROMPT = (
     "Always inspect/review the real project before making claims, run repair + format validate "
     "when asked to fix hardware issues, and summarize concrete pin/net/DTS evidence in Chinese."
 )
-
-
-def _openai_chat_completion(
-    cfg: LlmConfig,
-    messages: List[Dict[str, Any]],
-    tools: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
-    url = f"{cfg.base_url}/chat/completions"
-    payload: Dict[str, Any] = {
-        "model": cfg.model,
-        "messages": messages,
-        "temperature": 0.1,
-    }
-    if tools:
-        payload["tools"] = tools
-        payload["tool_choice"] = "auto"
-
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {cfg.api_key}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=cfg.timeout_s) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"LLM HTTP {exc.code}: {body[:400]}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"LLM network error: {exc}") from exc
 
 
 def _build_tool_specs() -> List[Dict[str, Any]]:
@@ -182,6 +117,38 @@ def _build_tool_specs() -> List[Dict[str, Any]]:
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "datasheet_audit",
+                "description": "Audit a component pin-by-pin against a Datasheet file (.md/.txt/.pdf) with exact source citations.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "project_path": {"type": "string"},
+                        "datasheet_path": {"type": "string"},
+                        "component": {"type": "string"},
+                    },
+                    "required": ["project_path", "datasheet_path"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "co_edit_project",
+                "description": "Execute a natural-language hardware-software revision instruction (rewire/move pins in .eprj3 via CLI, validate, re-review, and output synced .dtsi patch).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "project_path": {"type": "string"},
+                        "instruction": {"type": "string"},
+                        "output_project_dir": {"type": "string"},
+                    },
+                    "required": ["project_path", "instruction"],
+                },
+            },
+        },
     ]
 
 
@@ -252,6 +219,32 @@ class SchemDtsAgent:
             return {
                 **dataclasses.asdict(summary),
                 "markdown": format_repair_markdown(summary),
+            }
+
+        if name == "datasheet_audit":
+            proj = parse_eprj3_project(args["project_path"])
+            ir = build_hardware_ir(proj)
+            report = audit_component_with_datasheet(
+                proj, ir, args["datasheet_path"], component_designator=args.get("component"),
+                llm_config=self.llm_config, chat_fn=self._chat_fn,
+            )
+            return {
+                **dataclasses.asdict(report),
+                "markdown": format_datasheet_audit_markdown(report),
+            }
+
+        if name == "co_edit_project":
+            res = execute_co_edit(
+                args["project_path"],
+                args["instruction"],
+                output_project_dir=args.get("output_project_dir"),
+                client=self._eda_client,
+                llm_config=self.llm_config,
+                chat_fn=self._chat_fn,
+            )
+            return {
+                **dataclasses.asdict(res),
+                "markdown": format_co_edit_markdown(res),
             }
 
         raise ValueError(f"Unknown agent tool: {name}")
